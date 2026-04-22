@@ -1,0 +1,93 @@
+version: '3.8'
+
+services:
+  # -----------------------------------------------------------
+  # Base de données PostgreSQL
+  # -----------------------------------------------------------
+  database:
+    image: postgres:15-alpine
+    container_name: userapi-db
+    environment:
+      POSTGRES_USER: ${DB_USER:-apiuser}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-secret123}
+      POSTGRES_DB: ${DB_NAME:-userdb}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-apiuser} -d ${DB_NAME:-userdb}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # -----------------------------------------------------------
+  # Cache Redis
+  # -----------------------------------------------------------
+  cache:
+    image: redis:7-alpine
+    container_name: userapi-cache
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # -----------------------------------------------------------
+  # API Node.js (Express)
+  # -----------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: userapi-app
+    ports:
+      - "${API_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 3000
+      DATABASE_URL: postgresql://${DB_USER:-apiuser}:${DB_PASSWORD:-secret123}@database:5432/${DB_NAME:-userdb}
+      REDIS_URL: redis://cache:6379
+    depends_on:
+      database:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # -----------------------------------------------------------
+  # Nginx reverse proxy (port 80 -> api:3000)
+  # -----------------------------------------------------------
+  nginx:
+    image: nginx:alpine
+    container_name: userapi-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+    networks:
+      - app-network
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+
+networks:
+  app-network:
+    driver: bridge
